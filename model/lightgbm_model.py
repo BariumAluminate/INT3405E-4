@@ -1,23 +1,20 @@
-"""LightGBM model for Credit Card Fraud Detection (INT3405E-4 / Kaggle S6E11).
+"""Mô hình LightGBM cho bài toán Phát hiện Gian lận Thẻ tín dụng (INT3405E-4 / Kaggle S6E11).
 
-Supports:
-- Fast experiments on DataSolve/output/raw_fe/*_fe.csv (native categorical handling,
-  directly comparable with decision_tree.py and DataSolve reports).
-- Comparing all DataSolve feature sets (v1_raw, v2_raw_plus_fe, v3_no_redundant, v4_top20).
-- Optional full-dataset training (--full-data) on root train.csv (699,960 rows).
-- Saving trained model, metrics, feature importances, and Kaggle submission CSV.
+Chức năng chính:
+- Huấn luyện nhanh trên dữ liệu DataSolve/output/raw_fe/*_fe.csv (hỗ trợ biến phân loại gốc)
+  hoặc trên toàn bộ tập train.csv gốc (--full-data).
+- So sánh các bộ đặc trưng từ DataSolve (v1_raw, v2_raw_plus_fe, v3_no_redundant, v4_top20).
+- Đánh giá mô hình trên console và chỉ xuất duy nhất file nộp .csv trong thư mục lightgbm_result/.
 """
 from __future__ import annotations
 
 import argparse
 import gc
 import inspect
-import json
 import sys
 import time
 from pathlib import Path
 
-import joblib
 import lightgbm as lgb
 import numpy as np
 import pandas as pd
@@ -40,11 +37,15 @@ DATASOLVE_DIR = ROOT / "DataSolve"
 DATA_OUTPUT_DIR = DATASOLVE_DIR / "output"
 RAW_FE_DIR = DATA_OUTPUT_DIR / "raw_fe"
 FEATURE_SET_DIR = DATA_OUTPUT_DIR / "feature_sets"
-MODEL_OUTPUT_DIR = ROOT / "model" / "output"
+RESULT_DIR = ROOT / "lightgbm_result"
 
 if str(DATASOLVE_DIR) not in sys.path:
     sys.path.insert(0, str(DATASOLVE_DIR))
 
+# Các module tiền xử lý và cấu hình dùng chung từ DataSolve:
+# - clean_data: làm sạch dữ liệu thô
+# - add_features: tạo các đặc trưng mới (feature engineering)
+# - split_data: chia tập train / validation / local_test theo tầng (stratified)
 import config  # noqa: E402
 from feature_engineering import add_features  # noqa: E402
 from preprocessing import clean_data, split_data  # noqa: E402
@@ -56,6 +57,7 @@ FEATURE_SET_NAMES = ["v1_raw", "v2_raw_plus_fe", "v3_no_redundant", "v4_top20"]
 
 
 def load_feature_list(version: str) -> list[str]:
+    """Đọc danh sách tên cột đặc trưng từ file .txt trong DataSolve/output/feature_sets/."""
     path = FEATURE_SET_DIR / f"{version}.txt"
     if not path.exists():
         raise FileNotFoundError(f"Feature set file not found: {path}")
@@ -66,15 +68,14 @@ def load_datasets(
     full_data: bool = False,
     local_test_size: float | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame | None]:
-    """Load (train_df, val_df, local_test_df) with cleaned + engineered features.
-    Kaggle test is streamed in chunks later to keep peak memory low.
-    """
+    """Nạp dữ liệu train/val (và local_test nếu có) từ raw_fe hoặc từ train.csv gốc sau khi làm sạch và tạo đặc trưng."""
     if not full_data:
         print("Loading pre-split raw_fe datasets from DataSolve/output/raw_fe/ ...")
         train_df = pd.read_csv(RAW_FE_DIR / "train_fe.csv")
         val_df = pd.read_csv(RAW_FE_DIR / "validation_fe.csv")
         local_test_df = None
         if local_test_size:
+            # Gộp lại và dùng split_data để tách thêm tập local_test độc lập
             combined = pd.concat([train_df, val_df], ignore_index=True)
             del train_df, val_df
             gc.collect()
@@ -112,7 +113,7 @@ def apply_feature_schema(
     cat_cols: list[str],
     categories_map: dict[str, list],
 ) -> pd.DataFrame:
-    """Transform a DataFrame using feature list and train-fitted categorical schema without int64 block copy."""
+    """Chuẩn hóa kiểu dữ liệu các đặc trưng: ép cột phân loại sang CategoricalDtype (học từ train) và cột số sang float32."""
     cat_set = set(cat_cols)
     cols_dict: dict[str, pd.Series] = {}
     for c in feature_cols:
@@ -130,7 +131,7 @@ def prepare_features(
     test_df: pd.DataFrame | None,
     feature_cols: list[str],
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame | None, list[str], dict[str, list]]:
-    """Select features and encode categorical columns using categories learned on train only."""
+    """Xác định cột phân loại, lấy danh sách giá trị danh mục từ tập train (tránh rò rỉ dữ liệu) rồi chuẩn hóa các tập dữ liệu."""
     cat_cols = [c for c in feature_cols if c in ALL_CAT_COLS]
     categories_map: dict[str, list] = {
         c: sorted(train_df[c].dropna().astype(str).unique().tolist()) for c in cat_cols
@@ -151,7 +152,7 @@ def predict_submission_chunked(
     apply_fe: bool = False,
     chunk_size: int = 50_000,
 ) -> None:
-    """Stream Kaggle test CSV in chunks to keep RAM usage minimal on Windows/low-RAM machines."""
+    """Đọc tập test theo từng lô (chunk), dự đoán xác suất gian lận bằng predict_proba và ghi trực tiếp file nộp .csv để tiết kiệm RAM."""
     total_rows = 0
     prob_sum = 0.0
     prob_min = float("inf")
@@ -163,8 +164,8 @@ def predict_submission_chunked(
             chunk = add_features(clean_data(chunk))
         X_chunk = apply_feature_schema(chunk, feature_cols, cat_cols, categories_map)
         probs = model.predict_proba(X_chunk)[:, 1]
-        if np.isnan(probs).any():
-            raise ValueError("Predicted test probabilities contain NaN values!")
+        if not np.isfinite(probs).all():
+            raise ValueError("Predicted test probabilities contain NaN or Inf values!")
 
         sub_chunk = pd.DataFrame({ID_COL: chunk[ID_COL].values, TARGET: probs})
         sub_chunk.to_csv(sub_path, mode="w" if i == 0 else "a", header=(i == 0), index=False)
@@ -188,13 +189,14 @@ def predict_submission_chunked(
 def build_lgbm_params(
     y_train: np.ndarray,
     class_weight: str = "none",
-    learning_rate: float = 0.05,
-    num_leaves: int = 31,
-    max_depth: int = -1,
-    min_child_samples: int = 50,
-    n_estimators: int = 2000,
+    learning_rate: float = 0.02,
+    num_leaves: int = 11,
+    max_depth: int = 4,
+    min_child_samples: int = 600,
+    n_estimators: int = 10000,
     random_state: int = config.RANDOM_STATE,
 ) -> dict:
+    """Tạo bộ siêu tham số cho LGBMClassifier; tự tính scale_pos_weight nếu chọn cân bằng lớp."""
     params = {
         "objective": "binary",
         "metric": ["auc", "binary_logloss"],
@@ -204,11 +206,11 @@ def build_lgbm_params(
         "num_leaves": num_leaves,
         "max_depth": max_depth,
         "min_child_samples": min_child_samples,
-        "subsample": 0.8,
+        "subsample": 0.7,
         "subsample_freq": 1,
-        "colsample_bytree": 0.8,
+        "colsample_bytree": 0.6,
         "reg_alpha": 1.0,
-        "reg_lambda": 5.0,
+        "reg_lambda": 10.0,
         "random_state": random_state,
         "n_jobs": -1,
         "verbose": -1,
@@ -230,7 +232,9 @@ def train_lightgbm(
     early_stopping_rounds: int = 100,
     log_period: int = 100,
 ) -> lgb.LGBMClassifier:
+    """Huấn luyện mô hình LGBMClassifier trên tập train, theo dõi tập val bằng early_stopping và log_evaluation."""
     model = lgb.LGBMClassifier(**params)
+    # Dừng sớm khi chỉ số đầu tiên (AUC) trên tập val không còn cải thiện
     callbacks = [
         lgb.early_stopping(stopping_rounds=early_stopping_rounds, first_metric_only=True, verbose=False),
     ]
@@ -243,6 +247,7 @@ def train_lightgbm(
         "categorical_feature": cat_cols if cat_cols else "auto",
         "callbacks": callbacks,
     }
+    # Kiểm tra chữ ký hàm model.fit bằng inspect.signature để tương thích nhiều phiên bản LightGBM
     if "eval_X" in inspect.signature(model.fit).parameters:
         fit_kwargs["eval_X"] = X_val
         fit_kwargs["eval_y"] = y_val
@@ -254,6 +259,7 @@ def train_lightgbm(
 
 
 def find_best_f1_threshold(y_true: np.ndarray, y_probs: np.ndarray) -> tuple[float, float]:
+    """Dùng precision_recall_curve để tìm ngưỡng xác suất cho điểm F1 cao nhất."""
     precisions, recalls, thresholds = precision_recall_curve(y_true, y_probs)
     f1s = 2 * precisions[:-1] * recalls[:-1] / np.clip(precisions[:-1] + recalls[:-1], 1e-12, None)
     best_idx = int(np.argmax(f1s))
@@ -267,6 +273,7 @@ def evaluate_model(
     X_val: pd.DataFrame,
     y_val: np.ndarray,
 ) -> dict:
+    """Đánh giá mô hình trên tập train/val (ROC-AUC, PR-AUC, LogLoss, Accuracy, F1, Confusion Matrix) và in ra console."""
     train_probs = model.predict_proba(X_train)[:, 1]
     val_probs = model.predict_proba(X_val)[:, 1]
 
@@ -353,7 +360,7 @@ def evaluate_holdout_test(
     y_local_test: np.ndarray,
     threshold: float,
 ) -> dict:
-    """Evaluate trained model on an unseen labeled hold-out local test set."""
+    """Đánh giá mô hình trên tập local test tách riêng (chưa dùng trong quá trình huấn luyện) theo ngưỡng đã chọn."""
     probs = model.predict_proba(X_local_test)[:, 1]
     preds_thr = (probs >= threshold).astype(int)
     preds_05 = (probs >= 0.5).astype(int)
@@ -404,6 +411,7 @@ def evaluate_holdout_test(
 
 
 def get_feature_importance(model: lgb.LGBMClassifier, feature_cols: list[str]) -> pd.DataFrame:
+    """Trích xuất độ quan trọng đặc trưng theo gain và split từ booster LightGBM, sắp xếp giảm dần theo gain."""
     booster = model.booster_
     imp_df = pd.DataFrame(
         {
@@ -422,6 +430,7 @@ def compare_feature_sets(
     val_df: pd.DataFrame,
     args: argparse.Namespace,
 ) -> tuple[str, list[dict]]:
+    """Huấn luyện thử và so sánh cả 4 bộ đặc trưng DataSolve, trả về bộ có Validation ROC-AUC cao nhất."""
     y_train = train_df[TARGET].to_numpy(dtype=np.int64)
     y_val = val_df[TARGET].to_numpy(dtype=np.int64)
     params = build_lgbm_params(
@@ -474,6 +483,7 @@ def compare_feature_sets(
 
 
 def parse_args() -> argparse.Namespace:
+    """Khai báo và phân tích các tham số dòng lệnh (CLI) bằng argparse để tùy chỉnh quá trình chạy mô hình."""
     parser = argparse.ArgumentParser(description="Train and evaluate LightGBM for Credit Card Fraud Detection.")
     parser.add_argument(
         "--feature-set",
@@ -509,15 +519,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--min-child-samples", type=int, default=80)
     parser.add_argument("--n-estimators", type=int, default=2000)
     parser.add_argument("--early-stopping-rounds", type=int, default=100)
-    parser.add_argument("--no-submission", action="store_true", help="Skip generating test submission CSV.")
+    parser.add_argument("--no-submission", action="store_true", help="Skip generating lightgbm_result/submission.csv.")
     return parser.parse_args()
 
 
 def main() -> None:
+    """Điều phối toàn bộ quy trình: nạp dữ liệu, chuẩn bị đặc trưng, huấn luyện, đánh giá và xuất file nộp .csv vào lightgbm_result/."""
     args = parse_args()
-    MODEL_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
     t_start = time.perf_counter()
+    # 1. Nạp dữ liệu train/val (và local_test nếu được chỉ định)
     train_df, val_df, local_test_df = load_datasets(
         full_data=args.full_data,
         local_test_size=args.local_test_size,
@@ -528,13 +539,14 @@ def main() -> None:
         f"(fraud rate train={train_df[TARGET].mean():.4%}, val={val_df[TARGET].mean():.4%})"
     )
 
-    comparison_results = None
+    # 2. (Tùy chọn) So sánh các bộ đặc trưng và chọn bộ tốt nhất
     selected_fs = args.feature_set
     if args.compare_feature_sets or args.feature_set == "auto":
-        best_fs, comparison_results = compare_feature_sets(train_df, val_df, args)
+        best_fs, _ = compare_feature_sets(train_df, val_df, args)
         if args.feature_set == "auto":
             selected_fs = best_fs
 
+    # 3. Chuẩn bị tập đặc trưng và nhãn
     feature_cols = load_feature_list(selected_fs)
     X_train, X_val, _, cat_cols, categories_map = prepare_features(
         train_df, val_df, None, feature_cols
@@ -542,6 +554,7 @@ def main() -> None:
     y_train = train_df[TARGET].to_numpy(dtype=np.int64)
     y_val = val_df[TARGET].to_numpy(dtype=np.int64)
 
+    # 4. Tạo siêu tham số và huấn luyện LightGBM
     params = build_lgbm_params(
         y_train,
         class_weight=args.class_weight,
@@ -567,62 +580,26 @@ def main() -> None:
     fit_seconds = time.perf_counter() - t_fit
     print(f"Training completed in {fit_seconds:.2f}s.")
 
+    # 5. Đánh giá mô hình và hiển thị top đặc trưng quan trọng trên console
     metrics = evaluate_model(model, X_train, y_train, X_val, y_val)
     if local_test_df is not None:
         X_local_test = apply_feature_schema(local_test_df, feature_cols, cat_cols, categories_map)
         y_local_test = local_test_df[TARGET].to_numpy(dtype=np.int64)
-        metrics["local_test"] = evaluate_holdout_test(
+        evaluate_holdout_test(
             model, X_local_test, y_local_test, threshold=metrics["best_f1_threshold"]
         )
-        local_test_path = MODEL_OUTPUT_DIR / f"local_test_fe{'_full' if args.full_data else ''}.csv"
-        local_test_df.to_csv(local_test_path, index=False)
-        print(f"Saved hold-out local test set: {local_test_path}")
-    metrics["feature_set"] = selected_fs
-    metrics["n_features"] = len(feature_cols)
-    metrics["categorical_features"] = cat_cols
-    metrics["full_data"] = args.full_data
-    metrics["train_rows"] = int(len(train_df))
-    metrics["val_rows"] = int(len(val_df))
-    metrics["fit_seconds"] = round(fit_seconds, 2)
-    metrics["params"] = params
-    if comparison_results is not None:
-        metrics["feature_set_comparison"] = comparison_results
 
     imp_df = get_feature_importance(model, feature_cols)
     print("\nTOP 15 FEATURES BY GAIN:")
     print(imp_df.head(15).to_string(index=False, float_format=lambda x: f"{x:,.2f}"))
 
-    suffix = "_full" if args.full_data else ""
-    model_pkl_path = MODEL_OUTPUT_DIR / f"lightgbm_best{suffix}.pkl"
-    model_txt_path = MODEL_OUTPUT_DIR / f"lightgbm_best{suffix}.txt"
-    imp_path = MODEL_OUTPUT_DIR / f"lightgbm_feature_importance{suffix}.csv"
-    metrics_path = MODEL_OUTPUT_DIR / f"lightgbm_metrics{suffix}.json"
-
-    joblib.dump(
-        {
-            "model": model,
-            "feature_cols": feature_cols,
-            "cat_cols": cat_cols,
-            "categories_map": categories_map,
-            "best_f1_threshold": metrics["best_f1_threshold"],
-            "feature_set": selected_fs,
-        },
-        model_pkl_path,
-    )
-    model.booster_.save_model(str(model_txt_path))
-    imp_df.to_csv(imp_path, index=False)
-    metrics_path.write_text(json.dumps(metrics, indent=2), encoding="utf-8")
-
-    print(f"\nSaved model bundle:      {model_pkl_path}")
-    print(f"Saved LightGBM booster:  {model_txt_path}")
-    print(f"Saved feature import.:   {imp_path}")
-    print(f"Saved metrics report:    {metrics_path}")
-
+    # 6. Chỉ xuất duy nhất file nộp .csv trong thư mục lightgbm_result/
     if not args.no_submission:
+        RESULT_DIR.mkdir(parents=True, exist_ok=True)
         del train_df, val_df, local_test_df, X_train, X_val
         gc.collect()
         test_path = (ROOT / "test.csv") if args.full_data else (RAW_FE_DIR / "test_fe.csv")
-        sub_path = MODEL_OUTPUT_DIR / f"lightgbm_submission{suffix}.csv"
+        sub_path = RESULT_DIR / "submission.csv"
         predict_submission_chunked(
             model=model,
             test_path=test_path,
