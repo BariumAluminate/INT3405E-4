@@ -12,7 +12,6 @@ Repository mã nguồn và tài liệu thực nghiệm cho bài toán phân lo�
   * Hướng kết hợp (**blending**) xác suất giữa CatBoost và Logistic Regression.
 
 ## Cấu trúc thư mục dự kiến
-> Cập nhật lại các đường dẫn dưới đây cho khớp 100% với cây thư mục thực tế trên nhánh của nhóm.
 
 ```text
 INT3405E-4/
