@@ -1,24 +1,44 @@
 # INT3405E-4
 
-Repository mã nguồn và tài liệu thực nghiệm cho bài toán phân loại nhị phân giao dịch (`is_fraud`) trong học phần/dự án **INT3405E-4**.
+Dự án xây dựng quy trình tiền xử lý dữ liệu, tạo/chọn lọc đặc trưng và huấn luyện mô hình học máy cho bài toán phát hiện giao dịch gian lận (`is_fraud`).
 
-## Tổng quan bài toán & Phương pháp
-* **Mục tiêu:** Dự đoán xác suất lớp dương (`is_fraud`) trên tập dữ liệu giao dịch quy mô lớn (~700k dòng huấn luyện, ~300k dòng kiểm thử).
-* **Độ đo đánh giá:** `LogLoss` và `ROC-AUC`.
-* **Mô hình & Kỹ thuật chính:**
-  * Mô hình baseline **Logistic Regression** (~`0.94168`).
-  * Mô hình **CatBoostClassifier** (~`0.94164` ở cấu hình ban đầu), chuyển từ wrapper tùy chỉnh sang gọi trực tiếp `catboost.CatBoostClassifier` và `Pool` để ổn định huấn luyện và kiểm soát overfitting qua *early stopping*.
-  * Kiểm định chéo phân tầng **5-fold `StratifiedKFold`** để tính dự đoán Out-Of-Fold (OOF) và trung bình xác suất trên tập test.
-  * Hướng kết hợp (**blending**) xác suất giữa CatBoost và Logistic Regression.
-
-## Cấu trúc thư mục dự kiến
+## Cấu trúc thư mục
 
 ```text
-INT3405E-4/
+.
+├── catboost_info/               # Log quá trình huấn luyện CatBoost & TensorBoard events
+├── catboost_result/             # Kết quả dự đoán (submission.csv) và ảnh điểm số của CatBoost
 ├── DataSolve/
-│   └── output/              # train.csv, validation.csv, test_processed.csv, feature_list.txt
-├── notebooks/               # Các notebook khám phá dữ liệu, huấn luyện, CV, blend
-├── src/                     # Script huấn luyện / tiền xử lý / tạo submission (nếu có)
-├── report/                  # File LaTeX / Word báo cáo theo mẫu FJCAI2027
-├── requirements.txt
-└── README.md
+│   ├── data/                    # Dữ liệu gốc (train.csv, test.csv, sample_submission.csv)
+│   ├── output/
+│   │   ├── feature_sets/        # Các phiên bản bộ đặc trưng (v1_raw .. v4_top20) & feature_sets.json
+│   │   ├── preprocessors/       # Các bộ tiền xử lý (.pkl) theo từng phiên bản đặc trưng
+│   │   ├── raw_fe/              # Dữ liệu sau bước feature engineering (train/val/test_fe.csv)
+│   │   ├── reports/             # Báo cáo chất lượng dữ liệu, shift, tương quan, rò rỉ đặc trưng
+│   │   ├── train.csv            # Tập huấn luyện đã xử lý
+│   │   ├── validation.csv       # Tập kiểm định đã xử lý
+│   │   ├── test_processed.csv   # Tập kiểm thử đã xử lý
+│   │   ├── feature_list.txt     # Danh sách đặc trưng đang sử dụng
+│   │   └── feature_list_raw.txt
+│   ├── config.py                # Cấu hình đường dẫn và tham số xử lý dữ liệu
+│   ├── data_analysis.ipynb      # Notebook khám phá dữ liệu (EDA)
+│   ├── data_analysis.py         # Script phân tích dữ liệu
+│   ├── preprocessing.py         # Tiền xử lý dữ liệu
+│   ├── feature_engineering.py   # Tạo đặc trưng mới
+│   ├── feature_selection.py     # Đánh giá và chọn lọc tập đặc trưng
+│   ├── run_all.py               # Chạy toàn bộ pipeline xử lý dữ liệu
+│   └── test_pipeline.py         # Kiểm thử pipeline dữ liệu
+├── logistic_result/             # Kết quả dự đoán (submission.csv) và ảnh điểm số của Logistic Regression
+├── model/
+│   ├── catboost_wrapper.py      # Wrapper / cấu hình CatBoost
+│   ├── decision_tree.py         # Mô hình cây quyết định
+│   ├── compare_decision_tree_features.py
+│   ├── evaluate_threshold.py    # Đánh giá ngưỡng phân lớp
+│   └── logistic_regression.py   # Mô hình Hồi quy Logistic
+├── plot/                        # Các biểu đồ phân phối đặc trưng và nhãn (is_fraud, amount_usd, ...)
+├── duc.ipynb                    # Notebook thử nghiệm / huấn luyện / đánh giá mô hình
+├── logreg_model_1.npz           # Tham số mô hình Logistic Regression đã lưu
+├── train.csv
+├── test.csv
+├── sample_submission.csv
+└── describe.txt
